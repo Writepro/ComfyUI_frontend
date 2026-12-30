@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/vue'
 import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { markRaw, nextTick } from 'vue'
 
+import { runCanvasFramePhase } from '@/lib/litegraph/src/canvas/canvasFrame'
 import { LGraph, LGraphCanvas } from '@/lib/litegraph/src/litegraph'
 import TransformPane from '@/renderer/core/layout/transform/TransformPane.vue'
 import {
@@ -22,6 +23,39 @@ function createMockLGraphCanvas() {
       scale: 1,
     },
   })
+}
+
+async function renderPaneOnCanvas() {
+  const element = document.createElement('canvas')
+  const canvas = markRaw(
+    createMockCanvas({
+      canvas: element,
+      ds: { offset: [0, 0], scale: 1 },
+    }),
+  )
+  render(TransformPane, { props: { canvas } })
+  await nextTick()
+
+  async function present(scale: number, offset: [number, number]) {
+    canvas.ds.scale = scale
+    canvas.ds.offset = offset
+    runCanvasFramePhase(canvas, 'present')
+    await nextTick()
+  }
+
+  return {
+    pane: screen.getByTestId('transform-pane'),
+    async wheel(scale: number, offset: [number, number] = [0, 0]) {
+      element.dispatchEvent(new WheelEvent('wheel'))
+      await present(scale, offset)
+    },
+    async drag(offset: [number, number]) {
+      element.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }))
+      element.dispatchEvent(new PointerEvent('pointermove'))
+      await present(canvas.ds.scale, offset)
+      window.dispatchEvent(new PointerEvent('pointerup', { button: 0 }))
+    },
+  }
 }
 
 describe('TransformPane', () => {
@@ -100,6 +134,55 @@ describe('TransformPane', () => {
       expect(transformPane).toHaveStyle({
         transform: 'scale3d(2, 2, 2) translate3d(-23px, 41px, 0)',
       })
+    })
+  })
+
+  describe('compositor hint', () => {
+    it('holds the hint through slow wheel zoom ticks and drops it once settled', async () => {
+      const { pane, wheel } = await renderPaneOnCanvas()
+
+      await wheel(1.1)
+      expect(pane).toHaveClass('will-change-transform')
+
+      await vi.advanceTimersByTimeAsync(400)
+      expect(pane).toHaveClass('will-change-transform')
+      await wheel(1.2)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(pane).toHaveClass('will-change-transform')
+
+      await vi.advanceTimersByTimeAsync(200)
+      expect(pane).not.toHaveClass('will-change-transform')
+    })
+
+    it('pans by wheel without the hint', async () => {
+      const { pane, wheel } = await renderPaneOnCanvas()
+
+      await wheel(1, [10, 5])
+
+      expect(pane).not.toHaveClass('will-change-transform')
+    })
+
+    it('pans by drag without the hint, also after a zoom has settled', async () => {
+      const { pane, drag, wheel } = await renderPaneOnCanvas()
+      await drag([10, 5])
+      expect(pane).not.toHaveClass('will-change-transform')
+
+      await wheel(1.1)
+      await vi.advanceTimersByTimeAsync(600)
+      await drag([20, 10])
+
+      expect(pane).not.toHaveClass('will-change-transform')
+    })
+  })
+
+  it('shifts a fractional pan onto a whole device pixel', async () => {
+    const { pane, drag } = await renderPaneOnCanvas()
+
+    await drag([10.25, -4])
+
+    expect(pane).toHaveStyle({
+      transform:
+        'translate(-0.25px, 0px) scale3d(1, 1, 1) translate3d(10.25px, -4px, 0)',
     })
   })
 

@@ -15,12 +15,13 @@
 
 <script setup lang="ts">
 import TooltipProvider from '@comfyorg/design-system/tooltip/TooltipProvider'
-import { computed, useTemplateRef, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 
 import { onCanvasFrame } from '@/lib/litegraph/src/canvas/canvasFrame'
 import type { LGraphCanvas } from '@/lib/litegraph/src/litegraph'
 import { useSettingStore } from '@/platform/settings/settingStore'
 import { useCompositedTransform } from '@/renderer/core/layout/transform/useCompositedTransform'
+import { useDevicePixelPan } from '@/renderer/core/layout/transform/useDevicePixelPan'
 import { useTransformSettling } from '@/renderer/core/layout/transform/useTransformSettling'
 import { useTransformState } from '@/renderer/core/layout/transform/useTransformState'
 
@@ -32,41 +33,37 @@ const props = defineProps<TransformPaneProps>()
 
 const settingStore = useSettingStore()
 
-const { transformStyle, syncWithCanvas } = useTransformState()
+const { camera, transformStyle, syncWithCanvas } = useTransformState()
 
 const canvasElement = computed(() => props.canvas?.canvas)
 const { isTransforming: isInteracting } = useTransformSettling(canvasElement, {
-  settleDelay: 256,
+  settleDelay: 512,
 })
 
 const transformPaneRef = useTemplateRef('transformPaneRef')
 
-/**
- * Apply transform style and will-change class via direct DOM mutation
- * instead of reactive template bindings (:style / :class).
- *
- * These values change every animation frame during zoom or pan.
- * If they were bound in the template, Vue would diff the entire
- * TransformPane vnode—including all child node slots—on every frame,
- * causing expensive vdom patch work across the full node list.
- * Mutating the DOM directly limits the update to a single element.
- */
+const panCorrection = useDevicePixelPan(camera)
+const isZooming = ref(false)
+
+watch([() => camera.z, isInteracting], ([z, interacting], [previousZ]) => {
+  isZooming.value = interacting && (isZooming.value || z !== previousZ)
+})
 
 const { setTransform: setPaneTransform } =
   useCompositedTransform(transformPaneRef)
 
 watch(
-  [transformStyle, transformPaneRef],
-  ([{ transform, transformOrigin }, el]) => {
+  [transformStyle, panCorrection, transformPaneRef],
+  ([{ transform, transformOrigin }, correction, el]) => {
     if (!el) return
     el.style.transformOrigin = transformOrigin
-    setPaneTransform(transform)
+    setPaneTransform(correction + transform)
   },
 )
-watch([isInteracting, transformPaneRef], ([interacting, el]) => {
+watch([isZooming, transformPaneRef], ([zooming, el]) => {
   if (el) {
-    el.classList.toggle('will-change-transform', interacting)
-    el.classList.toggle('will-change-auto', !interacting)
+    el.classList.toggle('will-change-transform', zooming)
+    el.classList.toggle('will-change-auto', !zooming)
   }
 })
 
